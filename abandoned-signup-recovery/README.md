@@ -27,7 +27,7 @@ recovery communication the moment a customer pays.
 2. When a job runs, the worker **re-reads the database**. If the customer has
    paid, it stops immediately — this is the global kill switch. Otherwise it
    generates a stage-appropriate recovery email with the LLM and sends it.
-3. A **payment webhook** (Stripe) marks the customer converted and cancels any
+3. A **payment webhook** (any supported provider) marks the customer converted and cancels any
    pending recovery jobs. No manual cleanup is ever required.
 
 ## Architecture
@@ -66,7 +66,7 @@ src/
 | HTTP          | Express                         |
 | Database      | PostgreSQL + Prisma ORM         |
 | Queue         | BullMQ + Redis                  |
-| Payments      | Stripe                          |
+| Payments      | Provider-agnostic — Stripe, PayPal, HMAC gateways, canonical webhook |
 | LLM           | Anthropic (behind `LLMService`) |
 | Email         | Resend (behind `EmailService`)  |
 | Validation    | zod                             |
@@ -121,7 +121,8 @@ Delays are configurable via `RECOVERY_STAGE1_DELAY_MS` / `RECOVERY_STAGE2_DELAY_
 - **Idempotent ingestion.** Replayed signup webhooks upsert the same row;
   delayed jobs use deterministic ids so they are never duplicated.
 - **Signature verification.** The signup webhook uses HMAC-SHA256 over the raw
-  body; the payment webhook uses Stripe signature verification.
+  body; payment webhooks are verified per provider (Stripe/PayPal signatures,
+  HMAC gateways, or a shared token for the canonical webhook).
 
 ## API documentation
 
@@ -163,28 +164,79 @@ Ingests a new signup and schedules the recovery funnel.
 
 Errors: `400` (invalid payload), `401` (missing/invalid signature).
 
-### `POST /webhooks/payment`
+### `POST /webhooks/payment` and `POST /webhooks/payment/:provider`
 
-Stripe webhook endpoint. Handles `checkout.session.completed` (paid) and
-`payment_intent.succeeded`. The customer is matched by `metadata.signupId` /
-`client_reference_id` if present, otherwise by email.
-
-**Headers**
-
-- `stripe-signature: <provided by Stripe>`
+Provider-agnostic payment endpoint. `/webhooks/payment` uses the configured
+`PAYMENT_DEFAULT_PROVIDER`; `/webhooks/payment/:provider` targets a specific
+provider (e.g. `/webhooks/payment/stripe`, `/webhooks/payment/wix`). Each
+provider adapter verifies authenticity over the raw body, then the customer is
+matched by `signupId` (from metadata/`client_reference_id`/canonical field) if
+present, otherwise by email.
 
 **Response** `200 OK`
 
 ```json
-{ "received": true, "status": "converted", "signupId": "signup_01HZX9K7Q2ABCDEF" }
+{ "received": true, "provider": "stripe", "status": "converted", "signupId": "signup_01HZX9K7Q2ABCDEF" }
 ```
 
-Non-actionable event types return `{ "received": true, "ignored": "<type>" }`.
-Errors: `401` (invalid signature).
+Non-actionable events return `{ "received": true, "ignored": true, "provider": "<slug>" }`.
+Errors: `401` (invalid signature/token), `404` (unknown/unconfigured provider).
 
-> To associate a Stripe payment with a signup, set `metadata.signupId` (or
+#### Supported providers
+
+Payment integrations sit behind a `PaymentProvider` abstraction
+(`src/services/payment`). There are three real mechanisms; add a provider by
+supplying its config — no business-logic changes.
+
+| Mechanism | How it verifies | Providers |
+| --- | --- | --- |
+| **Native — Stripe** | Stripe signature over the raw body | Stripe (also **MoonClerk**, which runs on Stripe) |
+| **Native — PayPal** | PayPal's verify-webhook-signature API | PayPal |
+| **Native — HMAC** | HMAC of the raw body in a header (configurable per provider) | Razorpay, Paystack, Checkout.com, LemonSqueezy (easily extended) |
+| **Canonical webhook** | Shared bearer token (`x-payment-token`) + our JSON schema | Wix & Squarespace payment links, PayFunnels, MoonClerk, Recurly, HubSpot, Venmo, Square, Adyen, DPO Pay by Network, Noon, Easebuzz, Abzer, Ecommpay, Tranzzo, Fondy, Airwallex, Worldpay, Cash App, Google Pay, Zelle, Payoneer, Paystars — and any other source |
+
+**Native providers** verify the sender cryptographically. Enable them with:
+
+- Stripe: `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET`
+- PayPal: `PAYPAL_CLIENT_ID` + `PAYPAL_CLIENT_SECRET` + `PAYPAL_WEBHOOK_ID`
+- HMAC gateways: `PAYMENT_SECRET_<SLUG>` (e.g. `PAYMENT_SECRET_RAZORPAY`)
+
+> The HMAC header/algorithm/encoding in `src/services/payment/presets.js` are
+> best-effort scaffolds. Confirm each against the provider's current webhook
+> docs and adjust if needed. A gateway whose scheme is not a plain raw-body HMAC
+> (e.g. Square, Adyen, Airwallex) works today via the canonical webhook; a
+> dedicated adapter can be added later.
+
+**The canonical webhook** is the universal path for everything else — payment
+links, no-code funnels, CRMs, and wallets/P2P that have no standard merchant
+webhook. You map the source's "payment succeeded" event to a canonical payload
+(usually via Zapier / Make / n8n) and POST it with a shared token. Set
+`PAYMENT_GENERIC_SECRET`, then:
+
+```bash
+curl -X POST http://localhost:3000/webhooks/payment/wix \
+  -H "Content-Type: application/json" \
+  -H "x-payment-token: $PAYMENT_GENERIC_SECRET" \
+  --data @examples/payment-webhook-generic.json
+```
+
+Canonical payload (`examples/payment-webhook-generic.json`):
+
+```json
+{
+  "event_id": "evt_...",            // optional idempotency id
+  "signup_id": "signup_...",         // one of signup_id / email is required
+  "email": "customer@example.com",
+  "payment_id": "provider-txn-id",   // optional; falls back to event_id
+  "payment_date": "2025-08-03T10:00:00Z", // optional; defaults to now
+  "status": "succeeded"              // succeeded | paid | completed | captured | ...
+}
+```
+
+> To associate a **Stripe** payment with a signup, set `metadata.signupId` (or
 > `client_reference_id`) to the signup `id` when creating the Checkout Session
-> or PaymentIntent. Email matching is the fallback.
+> or PaymentIntent. For the canonical webhook, put it in `signup_id`. Email
+> matching is the fallback in both cases.
 
 ## Local development
 

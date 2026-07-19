@@ -1,0 +1,8 @@
+{
+  "event_id": "evt_generic_demo_001",
+  "signup_id": "signup_01HZX9K7Q2ABCDEF",
+  "email": "jordan.rivera@example.com",
+  "payment_id": "txn_abc123",
+  "payment_date": "2025-08-03T10:00:00.000Z",
+  "status": "succeeded"
+}

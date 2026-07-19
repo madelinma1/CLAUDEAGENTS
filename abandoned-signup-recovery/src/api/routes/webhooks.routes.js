@@ -12,7 +12,12 @@ export const webhooksRouter = Router();
 // POST /webhooks/signup — HMAC-signed by the signup source.
 webhooksRouter.post('/signup', rawJsonBody(), verifySignupSignature, handleSignupWebhook);
 
-// POST /webhooks/payment — Stripe-signed; the controller verifies the signature.
+// POST /webhooks/payment            — uses the configured default provider.
+// POST /webhooks/payment/:provider  — routes to a specific provider adapter
+//   (stripe, paypal, razorpay, paystack, checkout, lemonsqueezy, or any
+//   canonical-webhook provider such as wix, squarespace, hubspot, generic, ...).
+// Each provider adapter verifies authenticity over the raw body.
 webhooksRouter.post('/payment', rawJsonBody(), handlePaymentWebhook);
+webhooksRouter.post('/payment/:provider', rawJsonBody(), handlePaymentWebhook);
 
 export default webhooksRouter;
