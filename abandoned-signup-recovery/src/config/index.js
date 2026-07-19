@@ -30,9 +30,22 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1, 'DATABASE_URL is required'),
   REDIS_URL: z.string().min(1, 'REDIS_URL is required'),
 
-  // Stripe (payments)
-  STRIPE_SECRET_KEY: z.string().min(1, 'STRIPE_SECRET_KEY is required'),
-  STRIPE_WEBHOOK_SECRET: z.string().min(1, 'STRIPE_WEBHOOK_SECRET is required'),
+  // Payments — providers are abstracted (see src/services/payment). Enable a
+  // provider by supplying its config; none is individually required at boot.
+  PAYMENT_DEFAULT_PROVIDER: z.string().default('stripe'),
+  // Canonical-webhook shared token — backs every provider that lacks a native
+  // signed webhook (payment links, no-code funnels, wallets, etc.).
+  PAYMENT_GENERIC_SECRET: z.string().optional(),
+
+  // Stripe (native)
+  STRIPE_SECRET_KEY: z.string().optional(),
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
+
+  // PayPal (native — verified via PayPal's API)
+  PAYPAL_CLIENT_ID: z.string().optional(),
+  PAYPAL_CLIENT_SECRET: z.string().optional(),
+  PAYPAL_WEBHOOK_ID: z.string().optional(),
+  PAYPAL_ENV: z.enum(['live', 'sandbox']).default('live'),
 
   // Signup webhook signing secret (HMAC-SHA256 over the raw request body)
   SIGNUP_WEBHOOK_SECRET: z.string().min(1, 'SIGNUP_WEBHOOK_SECRET is required'),
@@ -77,6 +90,17 @@ if (!parsed.success) {
 
 const env = parsed.data;
 
+// Per-provider HMAC secrets, loaded by convention so a new native HMAC provider
+// needs only an env var, not a code change: PAYMENT_SECRET_RAZORPAY=... =>
+// paymentSecrets.razorpay. Keys are lowercased provider slugs.
+const paymentSecrets = Object.freeze(
+  Object.fromEntries(
+    Object.entries(process.env)
+      .filter(([key, value]) => key.startsWith('PAYMENT_SECRET_') && value)
+      .map(([key, value]) => [key.slice('PAYMENT_SECRET_'.length).toLowerCase(), value]),
+  ),
+);
+
 export const config = Object.freeze({
   nodeEnv: env.NODE_ENV,
   isProduction: env.NODE_ENV === 'production',
@@ -86,10 +110,25 @@ export const config = Object.freeze({
   database: { url: env.DATABASE_URL },
   redis: { url: env.REDIS_URL },
 
+  payment: {
+    defaultProvider: env.PAYMENT_DEFAULT_PROVIDER,
+    genericSecret: env.PAYMENT_GENERIC_SECRET,
+  },
+
   stripe: {
     secretKey: env.STRIPE_SECRET_KEY,
     webhookSecret: env.STRIPE_WEBHOOK_SECRET,
   },
+
+  paypal: {
+    clientId: env.PAYPAL_CLIENT_ID,
+    clientSecret: env.PAYPAL_CLIENT_SECRET,
+    webhookId: env.PAYPAL_WEBHOOK_ID,
+    environment: env.PAYPAL_ENV,
+  },
+
+  // Map of provider slug -> HMAC secret (from PAYMENT_SECRET_<SLUG> env vars).
+  paymentSecrets,
 
   signup: { webhookSecret: env.SIGNUP_WEBHOOK_SECRET },
 

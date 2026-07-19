@@ -1,39 +1,35 @@
-// Payment webhook controller (Stripe). Verifies the event signature over the
-// raw body, maps it to our domain shape, and delegates to the payment service.
+// Payment webhook controller. Provider-agnostic: it resolves the provider from
+// the route (or the configured default), delegates verification + parsing to
+// that provider adapter, and hands a normalized event to the payment service.
+// All provider-specific logic lives in the adapters (src/services/payment).
 
-import Stripe from 'stripe';
-import { config } from '../../config/index.js';
+import { getProvider } from '../../services/payment/registry.js';
 import { paymentService } from '../../services/payment.service.js';
-import { extractPaymentFromStripeEvent } from '../validators/payment.validator.js';
+import { config } from '../../config/index.js';
 import { asyncHandler } from '../../utils/asyncHandler.js';
-import { UnauthorizedError } from '../../utils/errors.js';
-import { logger } from '../../utils/logger.js';
-
-const stripe = new Stripe(config.stripe.secretKey);
+import { NotFoundError } from '../../utils/errors.js';
 
 export const handlePaymentWebhook = asyncHandler(async (req, res) => {
-  const signature = req.get('stripe-signature');
-  if (!signature || !req.rawBody) {
-    throw new UnauthorizedError('Missing Stripe signature or raw body');
+  const slug = req.params.provider || config.payment.defaultProvider;
+  const provider = getProvider(slug);
+  if (!provider) {
+    throw new NotFoundError(`Unknown or unconfigured payment provider: ${slug}`);
   }
 
-  let event;
-  try {
-    // Verifies the signature over the exact raw bytes Stripe signed.
-    event = stripe.webhooks.constructEvent(req.rawBody, signature, config.stripe.webhookSecret);
-  } catch (err) {
-    logger.warn({ err: err.message }, 'stripe signature verification failed');
-    throw new UnauthorizedError('Invalid Stripe webhook signature');
+  const event = await provider.verifyAndParse({
+    rawBody: req.rawBody,
+    getHeader: (name) => req.get(name),
+    query: req.query,
+  });
+
+  // A successful, actionable payment yields a normalized event; anything else
+  // is acknowledged and ignored so the provider stops retrying.
+  if (!event) {
+    return res.status(200).json({ received: true, ignored: true, provider: provider.slug });
   }
 
-  const payment = extractPaymentFromStripeEvent(event);
-  if (!payment) {
-    // Event type we don't act on — acknowledge so Stripe stops retrying.
-    return res.status(200).json({ received: true, ignored: event.type });
-  }
-
-  const result = await paymentService.handleSuccessfulPayment(payment);
-  return res.status(200).json({ received: true, ...result });
+  const result = await paymentService.handleSuccessfulPayment(event);
+  return res.status(200).json({ received: true, provider: provider.slug, ...result });
 });
 
 export default handlePaymentWebhook;
