@@ -1,0 +1,53 @@
+// Prisma schema for the abandoned-signup recovery system.
+//
+// The Signup model is the single source of truth for a customer's progress
+// through the recovery funnel. Recovery workers always re-read this record
+// before acting, so `isPaid` here is the global kill switch.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+/// Stages a signup can occupy in the recovery funnel.
+enum FunnelStage {
+  PENDING // Signup received, no recovery email sent yet.
+  STAGE_1_EMAILED // Day-3 recovery email sent.
+  STAGE_2_EMAILED // Day-5 recovery email sent.
+  CONVERTED // Payment completed; all recovery communication halted.
+}
+
+model Signup {
+  /// Primary key. Sourced from the upstream signup event so retried webhooks
+  /// upsert the same row (idempotent ingestion).
+  id String @id
+
+  name  String
+  email String
+
+  /// When the customer originally signed up (from the signup event payload).
+  signupTimestamp DateTime @map("signup_timestamp")
+
+  /// Free-text field captured at signup (e.g. questions, hesitations). Used to
+  /// personalize recovery emails.
+  commentsField String? @map("comments_field")
+
+  /// Payment state. `true` immediately terminates all recovery communication.
+  isPaid Boolean @default(false) @map("is_paid")
+
+  paymentDate       DateTime? @map("payment_date")
+  paymentProviderId String?   @map("payment_provider_id")
+
+  funnelStage FunnelStage @default(PENDING) @map("funnel_stage")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  @@index([email])
+  @@index([isPaid, funnelStage])
+  @@map("signups")
+}

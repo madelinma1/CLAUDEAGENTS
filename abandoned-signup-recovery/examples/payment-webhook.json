@@ -1,0 +1,18 @@
+{
+  "id": "evt_1PxSampleStripeEvent",
+  "object": "event",
+  "type": "checkout.session.completed",
+  "created": 1754060000,
+  "data": {
+    "object": {
+      "id": "cs_test_a1SampleCheckoutSession",
+      "object": "checkout.session",
+      "payment_status": "paid",
+      "payment_intent": "pi_3PxSamplePaymentIntent",
+      "client_reference_id": "signup_01HZX9K7Q2ABCDEF",
+      "customer_email": "jordan.rivera@example.com",
+      "customer_details": { "email": "jordan.rivera@example.com" },
+      "metadata": { "signupId": "signup_01HZX9K7Q2ABCDEF" }
+    }
+  }
+}
