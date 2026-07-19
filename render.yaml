@@ -1,0 +1,96 @@
+# Render Blueprint — provisions the whole Abandoned Signup Recovery stack.
+#
+# Creates:
+#   recovery-postgres : managed PostgreSQL
+#   recovery-redis    : managed Key Value (Redis) for the BullMQ queue
+#   recovery-app      : the API + email worker running together (one service)
+#
+# Deploy: push this repo to GitHub, then in the Render dashboard choose
+#   New +  ->  Blueprint  ->  select this repository.
+# Render reads this file, creates every resource, and prompts you for the
+# values marked `sync: false` (your API keys and program details).
+#
+# NOTE on plans: a free web service sleeps when idle — which would delay webhook
+# delivery and pause scheduled emails — so the app uses the paid `starter` plan.
+# Postgres/Redis use `free` here so you can try it cheaply; upgrade both for
+# production (Render's free Postgres is time-limited).
+
+databases:
+  - name: recovery-postgres
+    plan: free # upgrade to a paid plan for production durability
+
+services:
+  # ---- Redis / Key Value --------------------------------------------------
+  # BullMQ requires noeviction so queued jobs are never dropped under memory
+  # pressure. ipAllowList: [] keeps it private to your Render services.
+  - type: keyvalue
+    name: recovery-redis
+    plan: free
+    ipAllowList: []
+    maxmemoryPolicy: noeviction
+
+  # ---- App: API + email worker in one service -----------------------------
+  - type: web
+    name: recovery-app
+    runtime: docker
+    rootDir: abandoned-signup-recovery
+    dockerfilePath: ./Dockerfile
+    dockerCommand: node src/combined.js
+    plan: starter
+    healthCheckPath: /health
+    autoDeploy: true
+    # Apply database migrations once per deploy, before the new version goes live.
+    preDeployCommand: npx prisma migrate deploy
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        fromDatabase:
+          name: recovery-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          name: recovery-redis
+          type: keyvalue
+          property: connectionString
+      - fromGroup: recovery-shared
+
+# ---- Shared configuration -------------------------------------------------
+# Secrets marked `sync: false` are entered in the Render dashboard at deploy
+# time. `generateValue: true` lets Render create a strong random secret for you.
+envVarGroups:
+  - name: recovery-shared
+    envVars:
+      # Webhook auth secrets (Render generates strong random values).
+      - key: SIGNUP_WEBHOOK_SECRET
+        generateValue: true
+      - key: PAYMENT_GENERIC_SECRET
+        generateValue: true
+
+      # Payments: default to the canonical webhook (best for landing-page links).
+      - key: PAYMENT_DEFAULT_PROVIDER
+        value: generic
+
+      # LLM provider (email generation).
+      - key: LLM_PROVIDER
+        value: anthropic
+      - key: LLM_MODEL
+        value: claude-opus-4-8
+      - key: LLM_API_KEY
+        sync: false
+
+      # Email provider.
+      - key: EMAIL_PROVIDER
+        value: resend
+      - key: RESEND_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false # e.g. "Your Program <team@yourdomain.com>"
+
+      # Program landing-page context injected into recovery emails.
+      - key: PROGRAM_NAME
+        sync: false
+      - key: CHECKOUT_URL
+        sync: false # the landing page / checkout link customers return to
+      - key: SUPPORT_EMAIL
+        sync: false
